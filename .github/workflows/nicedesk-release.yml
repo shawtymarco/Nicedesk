@@ -51,6 +51,15 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      # Without it the Flutter action installs nothing and still succeeds.
+      - name: Ensure unzip is available for Flutter
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null; then
+            choco install unzip --yes --no-progress
+            echo "C:/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"
+          fi
+
       - name: Install flutter
         uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
         with:
@@ -61,7 +70,7 @@ jobs:
       - name: Patch flutter
         shell: bash
         run: |
-          cd "$(dirname "$(dirname "$(which flutter)")")"
+          cd "$(cygpath -u "$FLUTTER_ROOT")"
           git apply "$(cygpath -u "$GITHUB_WORKSPACE")/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
 
       - name: Get Flutter packages
