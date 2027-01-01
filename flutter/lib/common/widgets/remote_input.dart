@@ -118,6 +118,7 @@ class _RawTouchGestureDetectorRegionState
   bool _touchModePanStarted = false;
   // Mobile touch mode: one-finger drag that started outside the desktop.
   bool _emptyAreaPanning = false;
+  bool _holdDragPressed = false;
   Offset _doubleFinerTapPosition = Offset.zero;
 
   // For mouse mode, we need to block the events when the cursor is in a blocked area.
@@ -343,8 +344,11 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
-    if (!handleTouch) {
+    final mobile = isWeb ? !isWebDesktop : isMobile;
+    if (mobile && !ffiModel.touchMode) {
       if (isSpecialHoldDragActive) return;
+      if (!inputModel.keyboardPerm || inputModel.isViewCamera) return;
+      _holdDragPressed = true;
       await inputModel.sendMouse('down', MouseButtons.left);
     }
   }
@@ -359,13 +363,11 @@ class _RawTouchGestureDetectorRegionState
     }
   }
 
-  onHoldDragEnd(DragEndDetails d) async {
-    if (isNotTouchBasedDevice()) {
-      return;
-    }
-    if (!handleTouch) {
-      await inputModel.sendMouse('up', MouseButtons.left);
-    }
+  Future<void> onHoldDragEnd([DragEndDetails? details]) async {
+    // The recognizer also cancels rejected gestures that never started a drag.
+    if (!_holdDragPressed) return;
+    _holdDragPressed = false;
+    await inputModel.sendMouse('up', MouseButtons.left);
   }
 
   onOneFingerPanStart(BuildContext context, DragStartDetails d) async {
@@ -604,7 +606,6 @@ class _RawTouchGestureDetectorRegionState
     }
   }
 
-  get onHoldDragCancel => null;
   // Three-finger mode: three fingers pan and zoom the local canvas.
   void onThreeFingerScaleStart(ScaleStartDetails d) {
     _scale = 1;
@@ -675,7 +676,7 @@ class _RawTouchGestureDetectorRegionState
                 (instance) => instance
                   ..onHoldDragStart = onHoldDragStart
                   ..onHoldDragUpdate = onHoldDragUpdate
-                  ..onHoldDragCancel = onHoldDragCancel
+                  ..onHoldDragCancel = onHoldDragEnd
                   ..onHoldDragEnd = onHoldDragEnd),
       if (useDoubleTapRecognizer)
         DoubleFinerTapGestureRecognizer: GestureRecognizerFactoryWithHandlers<

@@ -105,6 +105,14 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           Move-Item .\flutter\build\windows\x64\runner\Release .\Nicedesk
 
+      - name: Run the Rust tests
+        shell: bash
+        run: |
+          # The features of the build above, so the tests see the code that ships.
+          FEATURES=$(python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram --print-features)
+          cargo test --locked --release --lib --features "$FEATURES"
+          cargo test --locked --release -p scrap --lib -- flow_gate encoded_queue
+
       - name: Install Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
