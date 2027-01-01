@@ -396,10 +396,11 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
+      # bindgen reads the host headers, which only gcc-multilib puts where the Android target looks.
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libclang-dev
+          sudo apt-get install -y gcc-multilib libclang-dev
 
       - name: Install flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
@@ -428,7 +429,7 @@ jobs:
           root: /opt/artifacts/vcpkg
           commit: ${{ env.VCPKG_COMMIT_ID }}
           prerequisites: >-
-            sudo apt-get install -y clang cmake curl gcc-multilib git g++ g++-multilib
+            sudo apt-get install -y clang cmake curl git g++ g++-multilib
             libc6-dev libunwind-dev libva-dev llvm-dev nasm ninja-build pkg-config wget
 
       - name: Restore bridge files
