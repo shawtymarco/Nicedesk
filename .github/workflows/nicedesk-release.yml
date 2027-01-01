@@ -1,6 +1,8 @@
 # Builds everything Nicedesk ships and publishes it as a GitHub release.
 # - Push a tag like nicedesk-v0.1.0 to publish a release.
-# - Run it by hand to only build; the files are then artifacts of the run.
+# - Every push to master builds too, and so does running it by hand; the files are then artifacts
+#   of the run. Only master saves caches, because a tag cannot read those of another tag. So push
+#   master first and the tag once that build is through.
 # The steps mirror flutter-build.yml. The Android key comes from the repository secrets
 # ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD (alias nicedesk).
 name: Nicedesk release
@@ -8,8 +10,13 @@ name: Nicedesk release
 on:
   workflow_dispatch:
   push:
+    branches:
+      - master
     tags:
       - "nicedesk-v*"
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
 
 permissions:
   contents: read
@@ -27,8 +34,62 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
 
 jobs:
+  # The same as bridge.yml, for the one Flutter version used here.
   generate-bridge:
-    uses: ./.github/workflows/bridge.yml
+    runs-on: ubuntu-22.04
+    env:
+      CARGO_EXPAND_VERSION: "1.0.95"
+      FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y clang cmake curl gcc git g++ libclang-dev libgtk-3-dev llvm-dev nasm ninja-build pkg-config wget
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: "rustfmt"
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: nicedesk
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Install flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version: "3.22.3"
+
+      - name: Generate the bridge
+        run: |
+          cargo install cargo-expand --version "$CARGO_EXPAND_VERSION" --locked
+          cargo install flutter_rust_bridge_codegen --version "$FLUTTER_RUST_BRIDGE_VERSION" --features "uuid" --locked
+          sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
+          git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
+          (cd flutter && flutter pub get --enforce-lockfile)
+          ~/.cargo/bin/flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart --c-output ./flutter/macos/Runner/bridge_generated.h
+          cp ./flutter/macos/Runner/bridge_generated.h ./flutter/ios/Runner/bridge_generated.h
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bridge-artifact
+          path: |
+            ./src/bridge_generated.rs
+            ./src/bridge_generated.io.rs
+            ./flutter/lib/generated_bridge.dart
+            ./flutter/lib/generated_bridge.freezed.dart
+            ./flutter/macos/Runner/bridge_generated.h
+            ./flutter/ios/Runner/bridge_generated.h
 
   windows:
     needs: [generate-bridge]
@@ -83,6 +144,11 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           targets: x86_64-pc-windows-msvc
 
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: nicedesk
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
@@ -104,6 +170,7 @@ jobs:
         run: $VCPKG_ROOT/vcpkg install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
 
       - name: Save vcpkg binary cache
+        if: github.ref == 'refs/heads/master'
         uses: ./.github/actions/vcpkg-cache-save
         with:
           name: nicedesk-windows
@@ -221,6 +288,7 @@ jobs:
         run: ./flutter/build_android_deps.sh arm64-v8a
 
       - name: Save vcpkg binary cache
+        if: github.ref == 'refs/heads/master'
         uses: ./.github/actions/vcpkg-cache-save
         with:
           name: nicedesk-android
@@ -236,6 +304,11 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: nicedesk
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Build rustdesk lib
         env:
@@ -317,6 +390,7 @@ jobs:
         run: $VCPKG_ROOT/vcpkg install --triplet arm64-ios --x-install-root="$VCPKG_ROOT/installed"
 
       - name: Save vcpkg binary cache
+        if: github.ref == 'refs/heads/master'
         uses: ./.github/actions/vcpkg-cache-save
         with:
           name: nicedesk-ios
@@ -326,6 +400,11 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: nicedesk
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
