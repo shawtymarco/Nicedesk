@@ -21,7 +21,7 @@ class IosPeerModel {
   String _password = '';
 
   static String get _helper =>
-      Platform.environment['DANJJAK_IOS_PEER'] ??
+      Platform.environment['NICEDESK_IOS_PEER'] ??
       p.join(p.dirname(Platform.resolvedExecutable), 'ios_peer',
           'ios_peer.exe');
 

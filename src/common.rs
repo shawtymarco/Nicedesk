@@ -2517,7 +2517,7 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
 
 // Settings, service and pipe names derive from this, which keeps them apart from an installed
 // RustDesk.
-const FORK_NAME: &str = "Danjjak";
+const FORK_NAME: &str = "Nicedesk";
 
 pub fn load_custom_client() {
     *config::APP_NAME.write().unwrap() = FORK_NAME.to_owned();
