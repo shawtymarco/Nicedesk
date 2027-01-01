@@ -1,0 +1,73 @@
+name: Install the vcpkg dependencies of a Nicedesk build
+description: >-
+  Restores the installed tree when the ports, triplets and vcpkg commit are unchanged, which also
+  spares cloning vcpkg. Otherwise installs them, reusing the binary packages that still fit.
+  Exports VCPKG_ROOT. Only master saves.
+inputs:
+  name:
+    description: Tells this cache apart from the others.
+    required: true
+  triplet:
+    required: true
+  host-triplet:
+    description: Empty for vcpkg's own default.
+    default: ""
+  root:
+    description: The absolute path for vcpkg.
+    required: true
+  commit:
+    required: true
+  prerequisites:
+    description: Commands that install what building the packages needs; skipped on a cache hit.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - id: installed
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.root }}/installed
+        key: vcpkg-installed-${{ inputs.name }}-${{ runner.arch }}-${{ inputs.commit }}-${{ env.NDK_VERSION }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**', 'res/vcpkg-triplets/**') }}
+
+    - shell: bash
+      env:
+        ROOT: ${{ inputs.root }}
+      run: echo "VCPKG_ROOT=$ROOT" >> "$GITHUB_ENV"
+
+    - if: steps.installed.outputs.cache-hit != 'true' && inputs.prerequisites != ''
+      shell: bash
+      run: ${{ inputs.prerequisites }}
+
+    - if: steps.installed.outputs.cache-hit != 'true'
+      uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+      with:
+        vcpkgDirectory: ${{ inputs.root }}
+        vcpkgGitCommitId: ${{ inputs.commit }}
+        doNotCache: true
+
+    - if: steps.installed.outputs.cache-hit != 'true'
+      id: binaries
+      uses: ./.github/actions/vcpkg-cache-restore
+      with:
+        name: ${{ inputs.name }}
+
+    - if: steps.installed.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VCPKG_BINARY_SOURCES: ${{ steps.binaries.outputs.binary-sources }}
+        TRIPLET: ${{ inputs.triplet }}
+        HOST_TRIPLET: ${{ inputs.host-triplet }}
+      run: |
+        if [ -n "$HOST_TRIPLET" ]; then export VCPKG_DEFAULT_HOST_TRIPLET="$HOST_TRIPLET"; fi
+        "$VCPKG_ROOT/vcpkg" install --triplet "$TRIPLET" --x-install-root="$VCPKG_ROOT/installed"
+
+    - if: steps.installed.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master'
+      uses: ./.github/actions/vcpkg-cache-save
+      with:
+        name: ${{ inputs.name }}
+
+    - if: steps.installed.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.root }}/installed
+        key: ${{ steps.installed.outputs.cache-primary-key }}
