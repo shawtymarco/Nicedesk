@@ -834,5 +834,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "Unicode 입력 사용함"),
         ("unicode-input-tip", "KeePassXC Auto-Type 같은 도구가 보내는 Unicode 텍스트를 캡처합니다. 입력 소스 1이 필요합니다."),
         ("Remote terminal access requires an active desktop session", "터미널에 원격으로 접속하려면 활성 데스크톱 세션이 필요합니다"),
+        ("ios_peer_preparing_tip", "기기 준비 중..."),
+        ("ios_peer_no_device_tip", "iPad나 iPhone을 찾을 수 없습니다. USB로 연결하고 잠금을 푼 다음 \"신뢰\"를 눌러 주세요."),
+        ("ios_peer_too_old_tip", "화면 제어는 iOS/iPadOS 27 이상에서만 됩니다. 기기를 업데이트해 주세요."),
+        ("ios_peer_developer_mode_tip", "기기에서 개발자 모드를 켠 다음 다시 시도해 주세요. (설정 > 개인정보 보호 및 보안 > 개발자 모드)"),
+        ("ios_peer_failed_tip", "기기에 연결하지 못했습니다. 잠금을 풀고 카메라나 마이크를 쓰는 앱을 닫은 뒤 다시 시도해 주세요."),
     ].iter().cloned().collect();
 }

@@ -18,6 +18,11 @@ object FFI {
     external fun startServer(app_dir: String, home_dir: String, custom_client_config: String)
     external fun startService()
     external fun onVideoFrameUpdate(buf: ByteBuffer)
+    external fun onSurfaceEncoderFrame(
+        session: Int, buf: ByteBuffer, offset: Int, size: Int, flags: Int, ptsUs: Long
+    ): Int
+    external fun maySurfaceEncoderGoOn(session: Int): Boolean
+    external fun onSurfaceEncoderError(session: Int)
     external fun onAudioFrameUpdate(buf: ByteBuffer)
     external fun translateLocale(localeName: String, input: String): String
     external fun refreshScreen()

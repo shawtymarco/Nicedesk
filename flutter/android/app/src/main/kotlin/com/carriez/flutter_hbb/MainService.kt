@@ -22,6 +22,7 @@ import android.content.res.Configuration
 import android.content.res.Configuration.ORIENTATION_LANDSCAPE
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
 import android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR
 import android.hardware.display.VirtualDisplay
 import android.media.*
@@ -30,6 +31,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.*
 import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Display
 import android.view.Surface
 import android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
 import android.view.WindowManager
@@ -46,8 +48,9 @@ import org.json.JSONObject
 import java.nio.ByteBuffer
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
-const val DEFAULT_NOTIFY_TITLE = "RustDesk"
+const val DEFAULT_NOTIFY_TITLE = "Danjjak"
 const val DEFAULT_NOTIFY_TEXT = "Service is running"
 const val DEFAULT_NOTIFY_ID = 1
 const val NOTIFY_ID_OFFSET = 100
@@ -74,6 +77,8 @@ class MainService : Service() {
             }
             Log.d(logTag,"Turn on Screen")
             wakeLock.acquire(5000)
+        } else if (ShellInput.isReady) {
+            ShellInput.pointer(kind, mask, x, y)
         } else {
             when (kind) {
                 0 -> { // touch
@@ -91,6 +96,9 @@ class MainService : Service() {
     @Keep
     @RequiresApi(Build.VERSION_CODES.N)
     fun rustKeyEventInput(input: ByteArray) {
+        if (ShellInput.isReady && ShellInput.key(input)) {
+            return
+        }
         InputService.ctx?.onKeyEvent(input)
     }
 
@@ -166,6 +174,18 @@ class MainService : Service() {
                     e.printStackTrace()
                 }
             }
+            "surface_encoder_bitrate" -> {
+                arg1.toIntOrNull()?.let { surfaceEncoder?.setBitrate(it) }
+            }
+            "surface_encoder_key_frame" -> {
+                surfaceEncoder?.requestKeyFrame()
+            }
+            "surface_encoder_resume" -> {
+                surfaceEncoder?.resume()
+            }
+            "surface_encoder_stop" -> {
+                stopSurfaceEncoder()
+            }
             "stop_capture" -> {
                 Log.d(logTag, "from rust:stop_capture")
                 stopCapture()
@@ -181,6 +201,35 @@ class MainService : Service() {
             else -> {
             }
         }
+    }
+
+    /** Draws the screen into a hardware encoder instead of the CPU readable [imageReader]. */
+    @Keep
+    @Synchronized
+    fun rustStartSurfaceEncoder(
+        session: Int, codecName: String, h264: Boolean, kbps: Int, maxFps: Int
+    ): Boolean {
+        stopSurfaceEncoder()
+        val display = virtualDisplay
+        if (!isStart || display == null) {
+            return false
+        }
+        val screen = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        val encoder = SurfaceEncoder.create(
+            session, codecName, h264, SCREEN_INFO.width, SCREEN_INFO.height, kbps,
+            min(maxFps, screen.refreshRate.roundToInt())
+        ) ?: return false
+        surfaceEncoder = encoder
+        display.setSurface(encoder.input)
+        return true
+    }
+
+    @Synchronized
+    private fun stopSurfaceEncoder() {
+        val encoder = surfaceEncoder ?: return
+        surfaceEncoder = null
+        virtualDisplay?.setSurface(if (isStart) surface else null)
+        encoder.release()
     }
 
     private var serviceLooper: Looper? = null
@@ -227,6 +276,8 @@ class MainService : Service() {
     private var videoEncoder: MediaCodec? = null
     private var imageReader: ImageReader? = null
     private var virtualDisplay: VirtualDisplay? = null
+    @Volatile
+    private var surfaceEncoder: SurfaceEncoder? = null
 
     // audio
     private val audioRecordHandle = AudioRecordHandle(this, { isStart }, { isAudioStart })
@@ -254,7 +305,8 @@ class MainService : Service() {
         val homePath = applicationContext.getExternalFilesDir(null)?.absolutePath
             ?: applicationContext.filesDir.absolutePath
         FFI.startServer(configPath, homePath, "")
-        FFI.setInputServiceOpen(InputService.isOpen)
+        FFI.setInputServiceOpen(isInputAvailable())
+        ShellInput.start(this) { notifyInputState() }
 
         createForegroundNotification()
     }
@@ -635,6 +687,7 @@ class MainService : Service() {
         captureRestartInVoiceCall = false
         FFI.setFrameRawEnable("video",false)
         _isStart = false
+        stopSurfaceEncoder()
         MainActivity.rdClipboardManager?.setCaptureStarted(_isStart)
         // release video
         if (reuseVirtualDisplay) {
@@ -701,7 +754,7 @@ class MainService : Service() {
         Handler(Looper.getMainLooper()).post {
             MainActivity.flutterMethodChannel?.invokeMethod(
                 "on_state_changed",
-                mapOf("name" to "input", "value" to InputService.isOpen.toString())
+                mapOf("name" to "input", "value" to isInputAvailable().toString())
             )
         }
         return isReady
@@ -818,12 +871,12 @@ class MainService : Service() {
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationChannel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channelId = "RustDesk"
-            val channelName = "RustDesk Service"
+            val channelName = "Danjjak Service"
             val channel = NotificationChannel(
                 channelId,
                 channelName, NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "RustDesk Service Channel"
+                description = "Danjjak Service Channel"
             }
             channel.lightColor = Color.BLUE
             channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE

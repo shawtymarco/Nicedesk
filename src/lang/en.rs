@@ -296,5 +296,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("wayland-drm-tip", "For unattended access on Wayland, try DRM screen capture, or use X11 if it does not work."),
         ("login-wayland-drm-tip", "To access the Wayland login screen, try DRM screen capture or switch it to X11."),
         ("unicode-input-tip", "Capture Unicode text sent by tools such as KeePassXC Auto-Type. Requires input source 1."),
+        ("ios_peer_preparing_tip", "Preparing the device..."),
+        ("ios_peer_no_device_tip", "No iPad or iPhone found. Connect it with a USB cable, unlock it and tap Trust."),
+        ("ios_peer_too_old_tip", "Screen control needs iOS or iPadOS 27 or later. Please update the device."),
+        ("ios_peer_developer_mode_tip", "Turn on Developer Mode on the device (Settings > Privacy & Security > Developer Mode), then try again."),
+        ("ios_peer_failed_tip", "Could not connect to the device. Unlock it, close apps that use the camera or microphone, and try again."),
     ].iter().cloned().collect();
 }

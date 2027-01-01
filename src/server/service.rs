@@ -42,6 +42,8 @@ pub struct ServiceTmpl<T: Subscriber + From<ConnInner>>(Arc<RwLock<ServiceInner<
 pub struct ServiceSwap<T: Subscriber + From<ConnInner>>(ServiceTmpl<T>);
 pub type GenericService = ServiceTmpl<ConnInner>;
 pub const HIBERNATE_TIMEOUT: u64 = 30;
+// `on_subscribe` and `join` end it early; polling instead would keep a phone in standby awake.
+const IDLE_TIMEOUT: time::Duration = time::Duration::from_secs(1);
 pub const MAX_ERROR_TIMEOUT: u64 = 1_000;
 pub const SERVICE_OPTION_VALUE_TRUE: &str = "1";
 pub const SERVICE_OPTION_VALUE_FALSE: &str = "0";
@@ -114,6 +116,9 @@ impl<T: Subscriber + From<ConnInner>> Service for ServiceTmpl<T> {
         } else {
             lock.subscribes.insert(sub.id(), sub.into());
         }
+        if let Some(handle) = lock.handle.as_ref() {
+            handle.thread().unpark();
+        }
     }
 
     fn on_unsubscribe(&self, id: i32) {
@@ -127,6 +132,7 @@ impl<T: Subscriber + From<ConnInner>> Service for ServiceTmpl<T> {
         self.0.write().unwrap().active = false;
         let handle = self.0.write().unwrap().handle.take();
         if let Some(handle) = handle {
+            handle.thread().unpark();
             if let Err(e) = handle.join() {
                 log::error!("Failed to join thread for service {}, {:?}", self.name(), e);
             }
@@ -252,6 +258,15 @@ impl<T: Subscriber + From<ConnInner>> ServiceTmpl<T> {
         }
     }
 
+    // Only for the thread of this service.
+    fn sleep(&self, duration: time::Duration) {
+        if self.active() && !self.has_subscribes() {
+            thread::park_timeout(IDLE_TIMEOUT);
+        } else {
+            thread::sleep(duration);
+        }
+    }
+
     pub fn repeat<S, F, Svc>(svc: &Svc, interval_ms: u64, callback: F)
     where
         F: 'static + FnMut(Svc, &mut S) -> ResultType<()> + Send,
@@ -283,7 +298,7 @@ impl<T: Subscriber + From<ConnInner>> ServiceTmpl<T> {
                 }
                 let elapsed = now.elapsed();
                 if elapsed < interval {
-                    thread::sleep(interval - elapsed);
+                    sp.sleep(interval - elapsed);
                 }
             }
             log::info!("Service {} exit", sp.name());
@@ -321,7 +336,7 @@ impl<T: Subscriber + From<ConnInner>> ServiceTmpl<T> {
                         log::debug!("Exit {} service inner loop", sp.name());
                     }
                 }
-                thread::sleep(time::Duration::from_millis(HIBERNATE_TIMEOUT));
+                sp.sleep(time::Duration::from_millis(HIBERNATE_TIMEOUT));
             }
             log::info!("Service {} exit", sp.name());
         });
@@ -354,5 +369,35 @@ impl<T: Subscriber + From<ConnInner>> ServiceSwap<T> {
 impl<T: Subscriber + From<ConnInner>> Drop for ServiceSwap<T> {
     fn drop(&mut self) {
         (self.0).0.write().unwrap().swap_new_subscribes();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn an_idle_service_starts_and_stops_at_once() {
+        let svc = EmptyExtraFieldService::new("test".to_owned(), false);
+        let (tx, rx) = mpsc::channel();
+        GenericService::run(&svc, move |sp: EmptyExtraFieldService| {
+            tx.send(()).ok();
+            while sp.ok() {
+                thread::sleep(time::Duration::from_millis(1));
+            }
+            Ok(())
+        });
+        // Long enough for the thread to go to sleep.
+        thread::sleep(time::Duration::from_millis(100));
+        for id in 1..=2 {
+            svc.on_subscribe(ConnInner::new(id, None, None));
+            rx.recv_timeout(IDLE_TIMEOUT / 4).unwrap();
+            svc.on_unsubscribe(id);
+            thread::sleep(time::Duration::from_millis(100));
+        }
+        let begin = time::Instant::now();
+        svc.join();
+        assert!(begin.elapsed() < IDLE_TIMEOUT / 4);
     }
 }

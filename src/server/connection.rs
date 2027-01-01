@@ -1318,6 +1318,8 @@ impl Connection<'_> {
             }
         }
         video_service::notify_video_frame_fetched_by_conn_id(id, None);
+        #[cfg(target_os = "android")]
+        scrap::android::surface_viewer_left(id);
         if let Err(err) = conn.try_port_forward_loop(&mut rx_from_cm).await {
             conn.on_close(&err.to_string(), false).await;
             raii::AuthedConnID::check_remove_session(conn.inner.id(), conn.session_key());
@@ -3415,6 +3417,9 @@ impl Connection<'_> {
                             Some(touch_event::Union::PanEnd(pan_end)) => {
                                 call_main_service_pointer_input("touch", 6, pan_end.x, pan_end.y)
                             }
+                            Some(touch_event::Union::ScaleUpdate(scale)) => {
+                                call_main_service_pointer_input("touch", 2, scale.scale, 0)
+                            }
                             _ => Ok(()),
                         },
                         _ => Ok(()),
@@ -4107,6 +4112,10 @@ impl Connection<'_> {
                             self.inner.id,
                             Some(Instant::now().into()),
                         );
+                    }
+                    #[cfg(target_os = "android")]
+                    Some(misc::Union::VideoArrived(seq)) => {
+                        scrap::android::surface_frame_arrived(self.inner.id, seq);
                     }
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]

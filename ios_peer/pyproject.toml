@@ -1,0 +1,17 @@
+[project]
+name = "ios-peer"
+version = "0.1.0"
+description = "Lets the RustDesk client on this PC view and control an iPad or iPhone (iOS 27+)"
+requires-python = ">=3.12"
+license = "AGPL-3.0-or-later"
+dependencies = [
+    # Exact: device.py builds on internals of its screen stream server.
+    "pymobiledevice3==11.85.1",
+    "protobuf>=5,<8",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "grpcio-tools"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

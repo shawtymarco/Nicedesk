@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
+import 'package:flutter_hbb/models/ios_peer_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -377,6 +378,22 @@ class _ConnectionPageState extends State<ConnectionPage>
 
   /// UI for the remote ID TextField.
   /// Search for a peer.
+  Widget _buildIosPeerButton(BuildContext context) {
+    final model = IosPeerModel.instance;
+    return SizedBox(
+      height: 28.0,
+      child: Obx(() => OutlinedButton(
+            onPressed: model.status.isEmpty
+                ? () => model.connectDevice(context)
+                : null,
+            child: Text(
+              model.status.isEmpty ? 'iPad / iPhone' : model.status.value,
+              overflow: TextOverflow.ellipsis,
+            ),
+          )),
+    );
+  }
+
   Widget _buildRemoteIDTextField(BuildContext context) {
     var w = Container(
       width: 320 + 20 * 2,
@@ -553,6 +570,10 @@ class _ConnectionPageState extends State<ConnectionPage>
             Padding(
               padding: const EdgeInsets.only(top: 13.0),
               child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                if (IosPeerModel.isAvailable) ...[
+                  Flexible(child: _buildIosPeerButton(context)),
+                  const SizedBox(width: 8),
+                ],
                 SizedBox(
                   height: 28.0,
                   child: ElevatedButton(

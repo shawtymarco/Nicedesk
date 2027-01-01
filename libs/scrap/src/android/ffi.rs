@@ -1,7 +1,7 @@
 use jni::objects::JByteBuffer;
 use jni::objects::JString;
 use jni::objects::JValue;
-use jni::sys::jboolean;
+use jni::sys::{jboolean, jint, jlong};
 use jni::JNIEnv;
 use jni::{
     objects::{GlobalRef, JClass, JObject},
@@ -9,14 +9,20 @@ use jni::{
     JavaVM,
 };
 
+use crate::{
+    encoded_queue::{EncodedFrame, EncodedQueue},
+    flow_gate::FlowGate,
+};
 use base::message_proto::MultiClipboards;
 use hbb_common::protobuf::Message;
 use jni::errors::{Error as JniError, Result as JniResult};
 use lazy_static::lazy_static;
 use serde::Deserialize;
+use std::collections::HashSet;
+use std::convert::TryFrom;
 use std::ops::Not;
 use std::os::raw::c_void;
-use std::sync::{Mutex, RwLock};
+use std::sync::{Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 lazy_static! {
@@ -24,12 +30,56 @@ lazy_static! {
     static ref MAIN_SERVICE_CTX: RwLock<Option<GlobalRef>> = RwLock::new(None); // MainService -> video service / audio service / info
     static ref APPLICATION_CONTEXT: RwLock<Option<GlobalRef>> = RwLock::new(None);
     static ref VIDEO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("video", MAX_VIDEO_FRAME_TIMEOUT));
+    static ref SURFACE_ENCODER: (Mutex<SurfaceEncoderState>, Condvar) = Default::default();
     static ref AUDIO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("audio", MAX_AUDIO_FRAME_TIMEOUT));
     static ref NDK_CONTEXT_INITED: Mutex<bool> = Default::default();
     static ref MEDIA_CODEC_INFOS: RwLock<Option<MediaCodecInfos>> = RwLock::new(None);
     static ref CLIPBOARD_MANAGER: RwLock<Option<GlobalRef>> = RwLock::new(None);
     static ref CLIPBOARDS_HOST: Mutex<Option<MultiClipboards>> = Mutex::new(None);
     static ref CLIPBOARDS_CLIENT: Mutex<Option<MultiClipboards>> = Mutex::new(None);
+}
+
+// android.media.MediaCodec.BUFFER_FLAG_*
+const BUFFER_FLAG_KEY_FRAME: jint = 1;
+const BUFFER_FLAG_CODEC_CONFIG: jint = 2;
+
+// What Java_ffi_FFI_onSurfaceEncoderFrame asks the encoder to do. Same as in SurfaceEncoder.kt.
+const ENCODER_MAKE_KEY_FRAME: jint = 1;
+const ENCODER_PAUSE: jint = 2;
+
+#[derive(Default)]
+struct SurfaceEncoderState {
+    // Callbacks of an encoder that was already replaced carry an older session and are ignored.
+    session: jint,
+    queue: EncodedQueue,
+    gate: FlowGate,
+    paused: bool,
+    failed: bool,
+}
+
+impl SurfaceEncoderState {
+    fn restart(&mut self) {
+        *self = Self {
+            session: self.session.wrapping_add(1),
+            // It belongs to the connections, not to the encoder.
+            gate: std::mem::take(&mut self.gate),
+            ..Default::default()
+        };
+    }
+
+    /// Returns true if a paused encoder has to go on.
+    fn should_resume(&mut self) -> bool {
+        if !self.paused || self.queue.len() > 0 || !self.gate.has_room(0, Instant::now()) {
+            return false;
+        }
+        self.paused = false;
+        true
+    }
+}
+
+pub enum SurfaceEncoderEvent {
+    Frame(EncodedFrame),
+    Failed,
 }
 
 const MAX_VIDEO_FRAME_TIMEOUT: Duration = Duration::from_millis(100);
@@ -121,6 +171,175 @@ pub extern "system" fn Java_ffi_FFI_onVideoFrameUpdate(
             VIDEO_RAW.lock().unwrap().update(data, len);
         }
     }
+}
+
+/// Returns ENCODER_* flags.
+#[no_mangle]
+pub extern "system" fn Java_ffi_FFI_onSurfaceEncoderFrame(
+    env: JNIEnv,
+    _class: JClass,
+    session: jint,
+    buffer: JObject,
+    offset: jint,
+    size: jint,
+    flags: jint,
+    pts_us: jlong,
+) -> jint {
+    let jb = JByteBuffer::from(buffer);
+    let (Ok(data), Ok(capacity)) = (
+        env.get_direct_buffer_address(&jb),
+        env.get_direct_buffer_capacity(&jb),
+    ) else {
+        return 0;
+    };
+    let (Ok(offset), Ok(size)) = (usize::try_from(offset), usize::try_from(size)) else {
+        return 0;
+    };
+    if data.is_null() || offset.saturating_add(size) > capacity {
+        return 0;
+    }
+    let data = unsafe { std::slice::from_raw_parts(data.add(offset), size) };
+    let (state, ready) = &*SURFACE_ENCODER;
+    let mut state = state.lock().unwrap();
+    if state.session != session {
+        return 0;
+    }
+    if flags & BUFFER_FLAG_CODEC_CONFIG != 0 {
+        state.queue.set_config(data);
+        return 0;
+    }
+    let key = flags & BUFFER_FLAG_KEY_FRAME != 0;
+    let now = Instant::now();
+    let mut actions = 0;
+    if state.queue.push(data, key, pts_us, now) {
+        actions |= ENCODER_MAKE_KEY_FRAME;
+    }
+    let room = state.queue.len() < 2 && state.gate.has_room(state.queue.bytes(), now);
+    if !state.paused && !room {
+        state.paused = true;
+        actions |= ENCODER_PAUSE;
+    }
+    ready.notify_one();
+    actions
+}
+
+/// Asks for a paused encoder whether it may go on for one picture.
+#[no_mangle]
+pub extern "system" fn Java_ffi_FFI_maySurfaceEncoderGoOn(
+    _env: JNIEnv,
+    _class: JClass,
+    session: jint,
+) -> jboolean {
+    let mut state = SURFACE_ENCODER.0.lock().unwrap();
+    let waiting = state.queue.bytes();
+    let may = state.session == session && state.gate.has_some_room(waiting, Instant::now());
+    if may {
+        state.paused = false;
+    }
+    may as _
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ffi_FFI_onSurfaceEncoderError(
+    _env: JNIEnv,
+    _class: JClass,
+    session: jint,
+) {
+    let (state, ready) = &*SURFACE_ENCODER;
+    let mut state = state.lock().unwrap();
+    if state.session == session {
+        state.failed = true;
+        ready.notify_one();
+    }
+}
+
+pub fn take_surface_encoder_event(timeout: Duration) -> Option<SurfaceEncoderEvent> {
+    let (state, ready) = &*SURFACE_ENCODER;
+    let deadline = Instant::now() + timeout;
+    let mut state = state.lock().unwrap();
+    loop {
+        if state.failed {
+            return Some(SurfaceEncoderEvent::Failed);
+        }
+        if let Some(frame) = state.queue.pop() {
+            return Some(SurfaceEncoderEvent::Frame(frame));
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        state = ready.wait_timeout(state, left).unwrap().0;
+    }
+}
+
+pub fn surface_frame_sent(viewers: &HashSet<i32>, seq: u32, size: usize) {
+    update_gate(|gate| gate.sent(viewers.iter().copied(), seq, size, Instant::now()));
+}
+
+pub fn surface_frame_arrived(viewer: i32, seq: u32) {
+    update_gate(|gate| gate.arrived(viewer, seq, Instant::now()));
+}
+
+pub fn surface_viewer_left(viewer: i32) {
+    update_gate(|gate| gate.left(viewer));
+}
+
+/// kbit/s, or None while the network is fast enough for everything.
+pub fn surface_bitrate_limit() -> Option<u32> {
+    SURFACE_ENCODER.0.lock().unwrap().gate.bitrate()
+}
+
+fn update_gate(update: impl FnOnce(&mut FlowGate)) {
+    let resume = {
+        let mut state = SURFACE_ENCODER.0.lock().unwrap();
+        update(&mut state.gate);
+        state.should_resume()
+    };
+    if resume {
+        call_main_service_set_by_name("surface_encoder_resume", None, None).ok();
+    }
+}
+
+pub fn start_surface_encoder(
+    codec_name: &str,
+    h264: bool,
+    kbps: u32,
+    fps: u32,
+) -> JniResult<bool> {
+    let session = {
+        let mut state = SURFACE_ENCODER.0.lock().unwrap();
+        state.restart();
+        state.session
+    };
+    if let (Some(jvm), Some(ctx)) = (
+        JVM.read().unwrap().as_ref(),
+        MAIN_SERVICE_CTX.read().unwrap().as_ref(),
+    ) {
+        let mut env = jvm.attach_current_thread_as_daemon()?;
+        env.with_local_frame(10, |env| -> JniResult<bool> {
+            let codec_name = env.new_string(codec_name)?;
+            env.call_method(
+                ctx,
+                "rustStartSurfaceEncoder",
+                "(ILjava/lang/String;ZII)Z",
+                &[
+                    JValue::Int(session),
+                    JValue::Object(&JObject::from(codec_name)),
+                    JValue::Bool(h264 as _),
+                    JValue::Int(kbps as _),
+                    JValue::Int(fps as _),
+                ],
+            )?
+            .z()
+        })
+    } else {
+        Err(JniError::ThrowFailed(-1))
+    }
+}
+
+pub fn stop_surface_encoder() {
+    SURFACE_ENCODER.0.lock().unwrap().restart();
+    call_main_service_set_by_name("surface_encoder_stop", None, None).ok();
 }
 
 #[no_mangle]

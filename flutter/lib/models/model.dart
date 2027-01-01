@@ -838,6 +838,7 @@ class FfiModel with ChangeNotifier {
     newDisplay.y = double.tryParse(evt['y']) ?? newDisplay.y;
     newDisplay.width = int.tryParse(evt['width']) ?? newDisplay.width;
     newDisplay.height = int.tryParse(evt['height']) ?? newDisplay.height;
+    newDisplay.rotation = int.tryParse(evt['rotation'] ?? '') ?? 0;
     newDisplay.cursorEmbedded = int.tryParse(evt['cursor_embedded']) == 1;
     newDisplay.originalWidth = int.tryParse(
             evt['original_width'] ?? kInvalidResolutionValue.toString()) ??
@@ -1239,16 +1240,16 @@ class FfiModel with ChangeNotifier {
           sessionId: sessionId,
           display:
               pi.currentDisplay == kAllDisplayValue ? 0 : pi.currentDisplay,
-          width: displays[0].width,
-          height: displays[0].height,
+          width: displays[0].videoWidth,
+          height: displays[0].videoHeight,
         );
       } else {
         for (int i = 0; i < displays.length; ++i) {
           bind.sessionSetSize(
             sessionId: sessionId,
             display: i,
-            width: displays[i].width,
-            height: displays[i].height,
+            width: displays[i].videoWidth,
+            height: displays[i].videoHeight,
           );
         }
       }
@@ -1643,6 +1644,7 @@ class FfiModel with ChangeNotifier {
     d.y = evt['y']?.toDouble() ?? d.y;
     d.width = evt['width'] ?? d.width;
     d.height = evt['height'] ?? d.height;
+    d.rotation = evt['rotation'] ?? 0;
     d.cursorEmbedded = evt['cursor_embedded'] == 1;
     d.originalWidth = evt['original_width'] ?? kInvalidResolutionValue;
     d.originalHeight = evt['original_height'] ?? kInvalidResolutionValue;
@@ -4468,6 +4470,10 @@ class Display {
   double y = 0;
   int width = 0;
   int height = 0;
+  // Degrees clockwise to turn the video upright; width and height already are.
+  int rotation = 0;
+  int get videoWidth => rotation % 180 == 0 ? width : height;
+  int get videoHeight => rotation % 180 == 0 ? height : width;
   bool cursorEmbedded = false;
   int originalWidth = kInvalidResolutionValue;
   int originalHeight = kInvalidResolutionValue;
@@ -4494,6 +4500,7 @@ class Display {
       other.y == y &&
       other.width == width &&
       other.height == height &&
+      other.rotation == rotation &&
       other.cursorEmbedded == cursorEmbedded;
 
   bool get isOriginalResolutionSet =>
@@ -4552,7 +4559,8 @@ class PeerInfo with ChangeNotifier {
 
   bool get isSupportMultiDisplay =>
       (isDesktop || isWebDesktop) && isSupportMultiUiSession;
-  bool get forceTextureRender => currentDisplay == kAllDisplayValue;
+  bool get forceTextureRender =>
+      currentDisplay == kAllDisplayValue || displays.any((d) => d.rotation != 0);
 
   bool get cursorEmbedded => tryGetDisplay()?.cursorEmbedded ?? false;
 

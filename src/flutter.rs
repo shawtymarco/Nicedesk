@@ -637,6 +637,7 @@ impl FlutterHandler {
             h.insert("y", d.y);
             h.insert("width", d.width);
             h.insert("height", d.height);
+            h.insert("rotation", d.rotation);
             h.insert("cursor_embedded", if d.cursor_embedded { 1 } else { 0 });
             if let Some(original_resolution) = d.original_resolution.as_ref() {
                 h.insert("original_width", original_resolution.width);
@@ -1038,6 +1039,7 @@ impl InvokeUiSession for FlutterHandler {
                 ("y", &display.y.to_string()),
                 ("width", &display.width.to_string()),
                 ("height", &display.height.to_string()),
+                ("rotation", &display.rotation.to_string()),
                 (
                     "cursor_embedded",
                     &{

@@ -1704,7 +1704,7 @@ Widget getPlatformImage(String platform, {double size = 50}) {
   if (platform.isEmpty) {
     return Container(width: size, height: size);
   }
-  if (platform == kPeerPlatformMacOS) {
+  if (platform == kPeerPlatformMacOS || platform == kPeerPlatformIOS) {
     platform = 'mac';
   } else if (platform != kPeerPlatformLinux &&
       platform != kPeerPlatformAndroid) {

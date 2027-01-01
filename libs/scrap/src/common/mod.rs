@@ -44,6 +44,12 @@ pub mod convert;
 pub mod hwcodec;
 #[cfg(feature = "mediacodec")]
 pub mod mediacodec;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod encoded_queue;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod flow_gate;
+#[cfg(all(target_os = "android", feature = "hwcodec"))]
+pub mod surface_encoder;
 pub mod vpxcodec;
 #[cfg(feature = "vram")]
 pub mod vram;

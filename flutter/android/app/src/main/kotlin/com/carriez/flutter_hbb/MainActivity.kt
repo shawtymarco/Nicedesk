@@ -29,6 +29,7 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS
 import android.webkit.MimeTypeMap
 import android.util.DisplayMetrics
 import androidx.annotation.RequiresApi
@@ -102,7 +103,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        val inputPer = InputService.isOpen
+        val inputPer = isInputAvailable()
         activity.runOnUiThread {
             flutterMethodChannel?.invokeMethod(
                 "on_state_changed",
@@ -335,6 +336,9 @@ class MainActivity : FlutterActivity() {
                 START_ACTION -> {
                     if (call.arguments is String) {
                         startAction(context, call.arguments as String)
+                        if (call.arguments == ACTION_ACCESSIBILITY_SETTINGS) {
+                            ShellInput.enable(context)
+                        }
                         result.success(true)
                     } else {
                         result.success(false)
@@ -350,7 +354,7 @@ class MainActivity : FlutterActivity() {
                 "check_service" -> {
                     Companion.flutterMethodChannel?.invokeMethod(
                         "on_state_changed",
-                        mapOf("name" to "input", "value" to InputService.isOpen.toString())
+                        mapOf("name" to "input", "value" to isInputAvailable().toString())
                     )
                     Companion.flutterMethodChannel?.invokeMethod(
                         "on_state_changed",
@@ -359,6 +363,7 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "stop_input" -> {
+                    ShellInput.stop()
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                         InputService.ctx?.disableSelf()
                     } else {

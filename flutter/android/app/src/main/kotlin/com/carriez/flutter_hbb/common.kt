@@ -79,6 +79,21 @@ fun isSupportVoiceCall(): Boolean {
     return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
 }
 
+/** Remote input works if either accessibility or Shizuku can deliver it. */
+fun isInputAvailable(): Boolean = InputService.isOpen || ShellInput.isReady
+
+fun notifyInputState() {
+    val available = isInputAvailable()
+    // The Flutter UI may not be running to forward this, e.g. when enabled from system settings.
+    FFI.setInputServiceOpen(available)
+    Handler(Looper.getMainLooper()).post {
+        MainActivity.flutterMethodChannel?.invokeMethod(
+            "on_state_changed",
+            mapOf("name" to "input", "value" to available.toString())
+        )
+    }
+}
+
 fun requestPermission(context: Context, type: String) {
     XXPermissions.with(context)
         .permission(type)

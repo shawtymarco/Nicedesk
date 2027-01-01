@@ -91,6 +91,7 @@ pub struct Remote<T: InvokeUiSession> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     initial_clipboard_pending: bool,
     first_frame: bool,
+    mouse_moves: super::mouse_moves::MouseMoves,
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     client_conn_id: i32, // used for file clipboard
     data_count: Arc<AtomicUsize>,
@@ -143,6 +144,7 @@ impl<T: InvokeUiSession> Remote<T> {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             initial_clipboard_pending: false,
             first_frame: false,
+            mouse_moves: Default::default(),
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
             client_conn_id: 0,
             data_count: Arc::new(AtomicUsize::new(0)),
@@ -324,9 +326,14 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                         d = self.receiver.recv() => {
                             if let Some(d) = d {
-                                if !self.handle_msg_from_ui(d, &mut peer).await {
+                                if !self.send_from_ui(d, &mut peer).await {
                                     break;
                                 }
+                            }
+                        }
+                        d = self.mouse_moves.next_due() => {
+                            if !self.handle_msg_from_ui(d, &mut peer).await {
+                                break;
                             }
                         }
                         _msg = rx_clip_client.recv() => {
@@ -752,6 +759,26 @@ impl<T: InvokeUiSession> Remote<T> {
             }
             tokio::task::spawn_blocking(read_clipboard);
         });
+    }
+
+    async fn send_video_arrived(seq: u32, peer: &mut Stream) {
+        let mut misc = Misc::new();
+        misc.set_video_arrived(seq);
+        let mut msg = Message::new();
+        msg.set_misc(misc);
+        allow_err!(peer.send(&msg).await);
+    }
+
+    async fn send_from_ui(&mut self, data: Data, peer: &mut Stream) -> bool {
+        if self.peer_info.platform != "Android" {
+            return self.handle_msg_from_ui(data, peer).await;
+        }
+        for data in self.mouse_moves.pass(data, Instant::now()).into_iter().flatten() {
+            if !self.handle_msg_from_ui(data, peer).await {
+                return false;
+            }
+        }
+        true
     }
 
     async fn handle_msg_from_ui(&mut self, data: Data, peer: &mut Stream) -> bool {
@@ -1717,6 +1744,9 @@ impl<T: InvokeUiSession> Remote<T> {
         if let Ok(msg_in) = Message::parse_from_bytes(&data) {
             match msg_in.union {
                 Some(message::Union::VideoFrame(vf)) => {
+                    if vf.seq != 0 {
+                        Self::send_video_arrived(vf.seq, peer).await;
+                    }
                     if !self.first_frame {
                         self.first_frame = true;
                         log::info!("Received first video frame");
@@ -1778,6 +1808,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         let peer_version = pi.version.clone();
                         let peer_platform = pi.platform.clone();
                         self.set_peer_info(&pi);
+                        if peer_platform == "Android" {
+                            Self::send_video_arrived(0, peer).await;
+                        }
                         if self.handler.is_view_camera() {
                             if !self.check_view_camera_support(&peer_version, &peer_platform) {
                                 self.handler.lc.write().unwrap().handle_peer_info(&pi);

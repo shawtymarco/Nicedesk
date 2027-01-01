@@ -1316,11 +1316,14 @@ class _ImagePaintState extends State<ImagePaint> {
           width: displays[i].width * sizeScale,
           height: displays[i].height * sizeScale,
           child: _trackCursorDisplay(
-            Obx(() => Texture(
-                  textureId: textureId.value,
-                  filterQuality:
-                      isViewOriginal ? FilterQuality.none : FilterQuality.low,
-                )),
+            RotatedBox(
+              quarterTurns: displays[i].rotation ~/ 90,
+              child: Obx(() => Texture(
+                    textureId: textureId.value,
+                    filterQuality:
+                        isViewOriginal ? FilterQuality.none : FilterQuality.low,
+                  )),
+            ),
             displays[i],
           ),
         ));

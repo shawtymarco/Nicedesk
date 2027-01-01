@@ -2515,7 +2515,22 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
     ThrottledInterval::new(i)
 }
 
+// Settings, service and pipe names derive from this, which keeps them apart from an installed
+// RustDesk.
+const FORK_NAME: &str = "Danjjak";
+
 pub fn load_custom_client() {
+    *config::APP_NAME.write().unwrap() = FORK_NAME.to_owned();
+    // A phone is taller than any window, so show all of it unless the user chose otherwise.
+    config::DEFAULT_DISPLAY_SETTINGS
+        .write()
+        .unwrap()
+        .insert(keys::OPTION_VIEW_STYLE.to_owned(), "adaptive".to_owned());
+    // The decoder's picture stays on the GPU. Without support for that, decoding falls back.
+    config::DEFAULT_LOCAL_SETTINGS
+        .write()
+        .unwrap()
+        .insert(keys::OPTION_ALLOW_D3D_RENDER.to_owned(), "Y".to_owned());
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());

@@ -452,6 +452,7 @@ class InputModel {
   double _mobileDeltaRemainderY = 0.0;
 
   var _lastScale = 1.0;
+  bool _androidPinching = false;
 
   bool _pointerMovedAfterEnter = false;
   bool _pointerInsideImage = false;
@@ -1634,6 +1635,7 @@ class InputModel {
 
   void onPointerPanZoomStart(PointerPanZoomStartEvent e) {
     _lastScale = 1.0;
+    _androidPinching = false;
     _stopFling = true;
     if (isViewOnly) return;
     if (isViewCamera) return;
@@ -1646,6 +1648,7 @@ class InputModel {
   void onPointerPanZoomUpdate(PointerPanZoomUpdateEvent e) {
     if (isViewOnly) return;
     if (isViewCamera) return;
+    if (peerPlatform == kPeerPlatformAndroid && _sendAndroidPinch(e)) return;
     if (peerPlatform != kPeerPlatformAndroid) {
       final scale = ((e.scale - _lastScale) * 1000).toInt();
       _lastScale = e.scale;
@@ -1695,6 +1698,29 @@ class InputModel {
             msg: '{"type": "trackpad", "x": "$x", "y": "$y"}');
       }
     }
+  }
+
+  // Scrolling is a one finger drag there, which has to end before two fingers can pinch.
+  bool _sendAndroidPinch(PointerPanZoomUpdateEvent e) {
+    if (!_androidPinching) {
+      if ((e.scale - 1).abs() < 0.05) return false;
+      _androidPinching = true;
+      handlePointerEvent('touch', kMouseEventTypePanEnd, e.position);
+    }
+    final scale = ((e.scale / _lastScale - 1) * 1000).toInt();
+    if (scale != 0) {
+      _lastScale = e.scale;
+      _sendTouchScale(scale);
+    }
+    return true;
+  }
+
+  void _sendTouchScale(int scale) {
+    bind.sessionSendPointer(
+        sessionId: sessionId,
+        msg: json.encode(
+            PointerEventToRust(kPointerEventKindTouch, 'scale', scale)
+                .toJson()));
   }
 
   Offset _filterTrackpadDeltaAxis(Offset delta) {
@@ -1770,7 +1796,12 @@ class InputModel {
   void onPointerPanZoomEnd(PointerPanZoomEndEvent e) {
     if (isViewCamera) return;
     if (peerPlatform == kPeerPlatformAndroid) {
-      handlePointerEvent('touch', kMouseEventTypePanEnd, e.position);
+      if (_androidPinching) {
+        _androidPinching = false;
+        _sendTouchScale(0);
+      } else {
+        handlePointerEvent('touch', kMouseEventTypePanEnd, e.position);
+      }
       return;
     }
 
