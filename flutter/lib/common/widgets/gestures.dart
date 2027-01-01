@@ -37,6 +37,10 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
   GestureDragUpdateCallback? onThreeFingerVerticalDragUpdate;
   GestureDragEndCallback? onThreeFingerVerticalDragEnd;
 
+  // Raw scale details for the same three-finger gesture (pan & zoom).
+  GestureScaleStartCallback? onThreeFingerScaleStart;
+  GestureScaleUpdateCallback? onThreeFingerScaleUpdate;
+
   var _currentState = GestureState.none;
   Timer? _debounceTimer;
 
@@ -57,6 +61,8 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
           onThreeFingerVerticalDragStart!(
               DragStartDetails(globalPosition: d.localFocalPoint));
         }
+        onThreeFingerScaleStart?.call(ScaleStartDetails(
+            localFocalPoint: d.localFocalPoint, focalPoint: d.focalPoint));
         debugPrint("start threeFingerScale");
       }
       if (_currentState != GestureState.none) {
@@ -75,6 +81,7 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
             if (onThreeFingerVerticalDragUpdate != null) {
               onThreeFingerVerticalDragUpdate!(_getDragUpdateDetails(d));
             }
+            onThreeFingerScaleUpdate?.call(d);
             break;
           default:
             break;
@@ -92,7 +99,11 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
           if (onOneFingerPanEnd != null) {
             onOneFingerPanEnd!(_getDragEndDetails(d));
           }
-          break;
+          // The debounce below only guards multi-finger lifts. Keeping the
+          // one-finger state for 200 ms made a quick second drag skip its
+          // pan start (no mouse down) or wait 200 ms before starting.
+          _currentState = GestureState.none;
+          return;
         case GestureState.twoFingerScale:
           debugPrint("TwoFingerState.scale onEnd");
           if (onTwoFingerScaleEnd != null) {

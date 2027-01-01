@@ -28,6 +28,18 @@ import '../widgets/custom_scale_widget.dart';
 
 final initText = '1' * 1024;
 
+// The visible compose bar keeps one invisible character in its field. When
+// the user presses Backspace on an otherwise empty field, the IME deletes this
+// character, which is how the bar knows to send Backspace to the remote side.
+// iOS native video texture (AppDelegate.swift).
+const _kVideoTextureChannel = MethodChannel('rustdesk/video_texture');
+final _kComposeSentinel = String.fromCharCode(0x200B); // zero-width space
+
+// Mobile soft keyboards compose text locally in a visible bar and send whole
+// strings. Diffing a hidden field breaks with composing IMEs (Korean, Japanese,
+// Chinese) and word-level autocorrect, which leak the hidden filler text.
+bool get _useComposeBar => isIOS || isAndroid;
+
 // Workaround for Android (default input method, Microsoft SwiftKey keyboard) when using physical keyboard.
 // When connecting a physical keyboard, `KeyEvent.physicalKey.usbHidUsage` are wrong is using Microsoft SwiftKey keyboard.
 // https://github.com/flutter/flutter/issues/159384
@@ -112,6 +124,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   final TextEditingController _textController =
       TextEditingController(text: initText);
+  // Android/iOS: Flutter texture the Rust side draws video frames into.
+  int? _renderTextureId;
+
+  final TextEditingController _composeController =
+      TextEditingController(text: _kComposeSentinel);
 
   _RemotePageState(String id) {
     initSharedStates(id);
@@ -122,6 +139,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    if (isAndroid || isIOS) {
+      (isAndroid
+              ? gFFI.invokeMethodWithResult<int>('create_render_texture')
+              : _kVideoTextureChannel.invokeMethod<int>('create'))
+          .then((id) {
+        if (mounted && id != null && id >= 0) {
+          setState(() => _renderTextureId = id);
+        }
+      });
+    }
     gFFI.ffiModel.updateEventListener(sessionId, widget.id);
     gFFI.start(
       widget.id,
@@ -195,6 +222,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // down. The reconnect then re-attaches to the leaked session and is stuck on
     // "Connecting...". Dispatching it here makes teardown happen synchronously on
     // pop; the `sessionClose` in `gFFI.close()` becomes a no-op once removed.
+    if (_renderTextureId != null) {
+      unawaited(isAndroid
+          ? gFFI.invokeMethod('release_render_texture')
+          : _kVideoTextureChannel.invokeMethod('release'));
+    }
     unawaited(bind.sessionClose(sessionId: sessionId));
     // https://github.com/flutter/flutter/issues/64935
     super.dispose();
@@ -205,6 +237,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     await gFFI.invokeMethod("enable_soft_keyboard", true);
     _mobileFocusNode.dispose();
     _physicalFocusNode.dispose();
+    _composeController.dispose();
     clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
     _waylandKeyboardGateWorker?.dispose();
     inputModel.keyboardInputAllowed = true;
@@ -467,6 +500,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // destroy first, so that our _value trick can work
     _value = initText;
     _textController.text = _value;
+    _resetCompose();
     setState(() => _showEdit = false);
     _timer?.cancel();
     _timer = Timer(kMobileDelaySoftKeyboard, () {
@@ -482,6 +516,118 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     });
   }
 
+  void _resetCompose([String text = '']) {
+    final value = _kComposeSentinel + text;
+    _composeController.value = TextEditingValue(
+        text: value, selection: TextSelection.collapsed(offset: value.length));
+  }
+
+  String get _composeText =>
+      _composeController.text.replaceAll(_kComposeSentinel, '');
+
+  void _handleComposeChanged(String value) {
+    if (value.startsWith(_kComposeSentinel)) return;
+    // The sentinel was deleted: Backspace on an empty field edits the remote side.
+    if (inputModel.keyboardInputAllowed) {
+      inputModel.inputKey('VK_BACK');
+    }
+    _resetCompose(value.replaceAll(_kComposeSentinel, ''));
+  }
+
+  Future<void> _submitCompose({required bool pressEnter}) async {
+    if (!inputModel.keyboardInputAllowed) return;
+    final text = _composeText;
+    _resetCompose();
+    if (text.isNotEmpty) {
+      await bind.sessionInputString(sessionId: sessionId, value: text);
+    }
+    if (pressEnter) {
+      inputModel.inputKey('VK_RETURN');
+    }
+    _mobileFocusNode.requestFocus();
+  }
+
+  // Backspace button: edit the local line while it has text, otherwise
+  // delete on the remote side.
+  void _composeBackspace() {
+    final text = _composeText;
+    if (text.isEmpty) {
+      if (inputModel.keyboardInputAllowed) inputModel.inputKey('VK_BACK');
+    } else {
+      final chars = text.characters;
+      _resetCompose(chars.take(chars.length - 1).toString());
+    }
+    _mobileFocusNode.requestFocus();
+  }
+
+  void _closeSoftKeyboard() {
+    setState(() {
+      _showEdit = false;
+      gFFI.invokeMethod("enable_soft_keyboard", false);
+      _mobileFocusNode.unfocus();
+      _physicalFocusNode.requestFocus();
+    });
+  }
+
+  // Visible input line above the soft keyboard: text and Hangul composition
+  // stay local until sent. The keyboard action key types the text; the
+  // return button types it and then Enter (Enter alone when empty).
+  Widget _buildComposeBar() {
+    final theme = Theme.of(context);
+    return Material(
+      elevation: 8,
+      color: theme.colorScheme.surface,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+        child: Row(
+          children: [
+            IconButton(
+              icon: const Icon(Icons.keyboard_hide),
+              tooltip: translate('Close'),
+              onPressed: _closeSoftKeyboard,
+            ),
+            Expanded(
+              child: TextField(
+                controller: _composeController,
+                focusNode: _mobileFocusNode,
+                autofocus: true,
+                autocorrect: false,
+                textCapitalization: TextCapitalization.none,
+                keyboardType: TextInputType.text,
+                textInputAction: TextInputAction.send,
+                maxLines: 1,
+                decoration: InputDecoration(
+                  hintText: translate('Send text'),
+                  isDense: true,
+                  border: UnderlineInputBorder(),
+                  contentPadding:
+                      EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                ),
+                onChanged: _handleComposeChanged,
+                // The keyboard action key sends the text; the return button
+                // next to the field also presses Enter (as in Chrome Remote
+                // Desktop).
+                onSubmitted: (_) => _submitCompose(pressEnter: false),
+                // Keep the keyboard open after the action key.
+                onEditingComplete: () {},
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.backspace_outlined),
+              tooltip: translate('Backspace'),
+              onPressed: _composeBackspace,
+            ),
+            IconButton(
+              icon: Icon(Icons.keyboard_return, color: MyTheme.accent),
+              tooltip: translate('Enter'),
+              onPressed: () => _submitCompose(pressEnter: true),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _bottomWidget() => _showGestureHelp
       ? getGestureHelp()
       : (_showBar && gFFI.ffiModel.pi.displays.isNotEmpty
@@ -492,7 +638,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final keyboardIsVisible =
         keyboardVisibilityController.isVisible && _showEdit;
-    final showActionButton = !_showBar || keyboardIsVisible || _showGestureHelp;
+    // The compose bar has its own close button; the floating button would
+    // cover its send button.
+    final composeBarVisible = _useComposeBar && _showEdit;
+    final showActionButton = !composeBarVisible &&
+        (!_showBar || keyboardIsVisible || _showGestureHelp);
 
     return WillPopScope(
       onWillPop: () async {
@@ -740,11 +890,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         child: Stack(children: () {
           final paints = [
             ImagePaint(ffiModel: gFFI.ffiModel),
+            if (_renderTextureId != null)
+              VideoTexturePaint(
+                  ffiModel: gFFI.ffiModel, textureId: _renderTextureId!),
             Positioned(
               top: 10,
               right: 10,
               child: QualityMonitor(gFFI.qualityMonitorModel),
             ),
+            if (_useComposeBar)
+              _showEdit
+                  ? Positioned(
+                      left: 0, right: 0, bottom: 0, child: _buildComposeBar())
+                  : Offstage()
+            else
             SizedBox(
               width: 0,
               height: 0,
@@ -790,7 +949,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget getBodyForDesktopWithListener() {
     final ffiModel = Provider.of<FfiModel>(context);
     var paints = <Widget>[ImagePaint(ffiModel: ffiModel)];
-    if (showCursorPaint) {
+    // Touch modes act where the finger lands, like Chrome Remote Desktop, so
+    // the remote pointer only shows in trackpad mode.
+    if (showCursorPaint && !ffiModel.touchMode) {
       final cursor = bind.sessionGetToggleOptionSync(
           sessionId: sessionId, arg: 'show-remote-cursor');
       if (ffiModel.keyboard || cursor) {
@@ -970,10 +1131,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             padding: EdgeInsets.symmetric(vertical: 10),
             child: GestureHelp(
               touchMode: gFFI.ffiModel.touchMode,
-              onTouchModeChange: (t) {
-                gFFI.ffiModel.toggleTouchMode();
-                final v = gFFI.ffiModel.touchMode ? 'Y' : 'N';
-                bind.mainSetLocalOption(key: kOptionTouchMode, value: v);
+              touchInputMode: gFFI.ffiModel.touchInputMode,
+              onTouchModeChange: (mode) {
+                gFFI.ffiModel.setTouchInputMode(mode);
+                // Direct touch keeps the whole desktop in view.
+                if (mode == kTouchInputDirect) gFFI.canvasModel.reset();
               },
               virtualMouseMode: gFFI.ffiModel.virtualMouseMode,
               inputModel: gFFI.inputModel,
@@ -1243,6 +1405,48 @@ class ImagePaint extends StatelessWidget {
     return CustomPaint(
       painter: ImagePainter(
           image: m.image, x: c.x / s, y: (c.y + adjust) / s, scale: s),
+    );
+  }
+}
+
+// Native video frames (Android), laid out exactly where ImagePaint draws the
+// last decoded image, which stays underneath for layout and as a fallback.
+class VideoTexturePaint extends StatelessWidget {
+  final FfiModel ffiModel;
+  final int textureId;
+  VideoTexturePaint({Key? key, required this.ffiModel, required this.textureId})
+      : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    final m = Provider.of<ImageModel>(context);
+    final c = Provider.of<CanvasModel>(context);
+    final image = m.image;
+    if (image == null) return const SizedBox.shrink();
+    var s = c.scale;
+    if (ffiModel.isPeerLinux) {
+      final displays = ffiModel.pi.getCurDisplays();
+      if (displays.isNotEmpty) {
+        s = s / displays[0].scale;
+      }
+    }
+    final adjust = c.getAdjustY();
+    // Same rounding as ImagePainter, which draws at whole image pixels.
+    final left = (c.x / s).truncateToDouble() * s;
+    final top = ((c.y + adjust) / s).truncateToDouble() * s;
+    return Positioned(
+      left: left,
+      top: top,
+      width: image.width * s,
+      height: image.height * s,
+      child: IgnorePointer(
+        child: Texture(
+          textureId: textureId,
+          filterQuality: (s - 1.0).abs() > 0.001
+              ? FilterQuality.medium
+              : FilterQuality.none,
+        ),
+      ),
     );
   }
 }
