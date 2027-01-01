@@ -533,7 +533,8 @@ jobs:
   ios:
     needs: [generate-bridge]
     if: needs.generate-bridge.outputs.built-run == ''
-    runs-on: macos-15
+    # The Intel pool cross-compiles the same arm64 build; GitHub often has no arm64 runner to give.
+    runs-on: macos-15-intel
     steps:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
